@@ -117,14 +117,14 @@ else{const k=view.findIndex(v=>v.fname==keep);await show(k<0?0:k)}
 if(w.length)say(w.slice(0,15).join('\n')+(w.length>15?`\n... و ${w.length-15} مورد دیگر`:''))}
 
 // ---------- image
-const imgBlob=async(n,orig)=>new Blob([(orig&&await D.io.read('images_original/'+n))||await D.io.read('images/'+n)]);
+const imgBlob=async(n,orig)=>{if(!orig&&D.pre&&D.pre.n==n){const b=await D.pre.p;D.pre=null;if(b)return new Blob([b])}return new Blob([(orig&&await D.io.read('images_original/'+n))||await D.io.read('images/'+n)])};
 function drawBm(bm){cv.width=bm.width;cv.height=bm.height;cx.fillStyle='#fff';cx.fillRect(0,0,cv.width,cv.height);cx.drawImage(bm,0,0)}
 async function show(i){i=Math.max(0,Math.min(view.length-1,i));const it=view[i];
 try{drawBm(await createImageBitmap(await imgBlob(it.fname)))}catch{return say('تصویر باز نشد: '+it.fname)}
 cur=i;undo=[];redo=[];dirty=false;act=null;selEl.hidden=true;
 $('#ty').textContent=S?(it.type||'(بدون نوع)'):'';
 $('#info').textContent=`صفحه: ${it.page??'؟'}  |  شماره داده: ${it.index}  |  ${it.fname}`;
-$('#pos').textContent=`${i+1} / ${view.length}`;lb.value=D.labels[it.fname]||'';fitView()}
+$('#pos').textContent=`${i+1} / ${view.length}`;lb.value=D.labels[it.fname]||'';fitView();const nx=view[i+1];if(nx&&D.io.folder)D.pre={n:nx.fname,p:D.io.read('images/'+nx.fname).catch(()=>null)}}
 async function commit(){if(!D||cur<0)return true;const it=view[cur],nl=lb.value.replace(/[\r\n]+/g,' ');
 if(nl!==(D.labels[it.fname]||'')){D.labels[it.fname]=nl;D.ld=true;D.unexp=true}
 try{if(dirty){const p='images/'+it.fname,bp='images_original/'+it.fname;if(!await D.io.read(bp))await D.io.write(bp,await D.io.read(p));

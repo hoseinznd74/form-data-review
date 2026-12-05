@@ -2,10 +2,11 @@ package com.example.revieweditor;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.database.Cursor;
 import android.net.Uri;
+import android.provider.DocumentsContract;
 import android.util.Base64;
 import androidx.activity.result.ActivityResult;
-import androidx.documentfile.provider.DocumentFile;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
@@ -16,13 +17,19 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.HashMap;
+import java.util.Map;
 
 @CapacitorPlugin(name = "Folder")
 public class FolderPlugin extends Plugin {
     private static final int RW = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
+    private static final String DIR = DocumentsContract.Document.MIME_TYPE_DIR;
+    // directory listing cache: one query per folder instead of one per file
+    private final HashMap<String, HashMap<String, String[]>> cache = new HashMap<>();
 
     @PluginMethod
     public void pick(PluginCall call) {
+        cache.clear();
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
         i.addFlags(RW | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
         startActivityForResult(call, i, "picked");
@@ -39,17 +46,44 @@ public class FolderPlugin extends Plugin {
         call.resolve(o);
     }
 
-    private DocumentFile find(PluginCall c, boolean make) {
-        DocumentFile d = DocumentFile.fromTreeUri(getContext(), Uri.parse(c.getString("uri")));
-        String path = c.getString("path");
-        if (path == null || path.isEmpty()) return d;
-        String[] p = path.split("/");
-        for (int k = 0; k < p.length && d != null; k++) {
-            DocumentFile n = d.findFile(p[k]);
-            if (n == null && make) n = (k < p.length - 1) ? d.createDirectory(p[k]) : d.createFile(mime(p[k]), p[k]);
-            d = n;
+    private Map<String, String[]> children(Uri tree, String dirId) {
+        String key = tree + "|" + dirId;
+        HashMap<String, String[]> m = cache.get(key);
+        if (m != null) return m;
+        m = new HashMap<>();
+        Uri q = DocumentsContract.buildChildDocumentsUriUsingTree(tree, dirId);
+        String[] proj = {DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE};
+        try (Cursor c = getContext().getContentResolver().query(q, proj, null, null, null)) {
+            while (c != null && c.moveToNext()) m.put(c.getString(1), new String[]{c.getString(0), c.getString(2)});
         }
-        return d;
+        cache.put(key, m);
+        return m;
+    }
+
+    private String[] resolve(Uri tree, String path, boolean make) {
+        String[] cur = {DocumentsContract.getTreeDocumentId(tree), DIR};
+        if (path == null || path.isEmpty()) return cur;
+        String[] p = path.split("/");
+        for (int k = 0; k < p.length; k++) {
+            Map<String, String[]> ch = children(tree, cur[0]);
+            String[] n = ch.get(p[k]);
+            if (n == null) {
+                if (!make) return null;
+                String mime = k < p.length - 1 ? DIR : mime(p[k]);
+                Uri u = null;
+                try {
+                    u = DocumentsContract.createDocument(getContext().getContentResolver(),
+                            DocumentsContract.buildDocumentUriUsingTree(tree, cur[0]), mime, p[k]);
+                } catch (Exception e) { return null; }
+                if (u == null) return null;
+                n = new String[]{DocumentsContract.getDocumentId(u), mime};
+                ch.put(p[k], n);
+            }
+            cur = n;
+        }
+        return cur;
     }
 
     private String mime(String n) {
@@ -64,9 +98,12 @@ public class FolderPlugin extends Plugin {
     @PluginMethod
     public void list(PluginCall c) {
         try {
-            DocumentFile d = find(c, false);
+            Uri tree = Uri.parse(c.getString("uri"));
+            String[] d = resolve(tree, c.getString("path"), false);
             JSArray a = new JSArray();
-            if (d != null && d.isDirectory()) for (DocumentFile f : d.listFiles()) if (f.isFile() && f.getName() != null) a.put(f.getName());
+            if (d != null && DIR.equals(d[1]))
+                for (Map.Entry<String, String[]> e : children(tree, d[0]).entrySet())
+                    if (!DIR.equals(e.getValue()[1])) a.put(e.getKey());
             JSObject o = new JSObject();
             o.put("names", a);
             c.resolve(o);
@@ -76,10 +113,12 @@ public class FolderPlugin extends Plugin {
     @PluginMethod
     public void read(PluginCall c) {
         try {
-            DocumentFile f = find(c, false);
+            Uri tree = Uri.parse(c.getString("uri"));
+            String[] f = resolve(tree, c.getString("path"), false);
             JSObject o = new JSObject();
-            if (f != null && f.isFile()) {
-                try (InputStream in = getContext().getContentResolver().openInputStream(f.getUri());
+            if (f != null && !DIR.equals(f[1])) {
+                Uri u = DocumentsContract.buildDocumentUriUsingTree(tree, f[0]);
+                try (InputStream in = getContext().getContentResolver().openInputStream(u);
                      ByteArrayOutputStream b = new ByteArrayOutputStream()) {
                     byte[] buf = new byte[65536];
                     int n;
@@ -94,10 +133,12 @@ public class FolderPlugin extends Plugin {
     @PluginMethod
     public void write(PluginCall c) {
         try {
-            DocumentFile f = find(c, true);
+            Uri tree = Uri.parse(c.getString("uri"));
+            String[] f = resolve(tree, c.getString("path"), true);
             if (f == null) { c.reject("cannot create file"); return; }
             byte[] d = Base64.decode(c.getString("data"), Base64.DEFAULT);
-            try (OutputStream o = getContext().getContentResolver().openOutputStream(f.getUri(), "wt")) { o.write(d); }
+            Uri u = DocumentsContract.buildDocumentUriUsingTree(tree, f[0]);
+            try (OutputStream o = getContext().getContentResolver().openOutputStream(u, "wt")) { o.write(d); }
             c.resolve();
         } catch (Exception e) { c.reject(e.toString()); }
     }
