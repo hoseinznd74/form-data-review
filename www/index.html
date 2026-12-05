@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="fa" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>ویرایشگر دیتاست دست‌نویس</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<style>
+:root{--bg:#f1f5f9;--fg:#0f172a;--pn:#e2e8f0;--ac:#3b82f6;--ed:#fff;--bd:#94a3b8;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#0f172a;--fg:#e2e8f0;--pn:#1e293b;--ed:#f8fafc;color-scheme:dark}}
+*{box-sizing:border-box}[hidden]{display:none!important}
+html,body{height:100%;margin:0;overscroll-behavior:none}
+body{background:var(--bg);color:var(--fg);font:15px system-ui,Vazirmatn,Tahoma,sans-serif;display:flex;flex-direction:column;padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px)}
+button,input{font:inherit;color:inherit}
+button{background:var(--pn);border:1px solid var(--bd);border-radius:8px;padding:8px 10px;min-height:38px}
+button.on{background:var(--ac);color:#fff;border-color:var(--ac)}
+#top,#nav{display:flex;gap:6px;align-items:center;padding:4px 6px;flex:none}
+#mode{flex:1;font-size:12px;opacity:.8;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#hdr{background:#1e293b;color:#cbd5e1;text-align:center;padding:4px;font-size:12px;flex:none}
+#ty{color:#fde68a;font-size:20px;font-weight:700}
+#tools{display:flex;gap:5px;padding:4px 6px;overflow-x:auto;align-items:center;flex:none}
+#tools>*{flex:none}
+#vp{flex:0 0 50%;position:relative;overflow:hidden;background:#2b2b2b;touch-action:none;min-height:80px}
+#stage{position:absolute;left:0;top:0;transform-origin:0 0}
+#cv{display:block}
+#sel{position:absolute;border:2px dashed #ff3b30;pointer-events:none}
+#sp{height:18px;background:var(--bd);touch-action:none;flex:none;display:flex;justify-content:center;align-items:center}
+#sp:after{content:"";width:48px;height:4px;border-radius:2px;background:var(--bg)}
+#lb{flex:1;min-height:60px;margin:4px 6px;padding:6px;font-size:28px;background:var(--ed);color:#111;border:1px solid var(--bd);border-radius:8px;resize:none}
+#go{width:76px;padding:7px;background:var(--ed);border:1px solid var(--bd);border-radius:8px;color:#111}
+dialog{border:1px solid var(--bd);border-radius:12px;background:var(--bg);color:var(--fg);max-width:92vw;width:340px}
+dialog h3{margin:0 0 8px;font-size:15px;white-space:pre-wrap}
+dialog button{display:block;width:100%;margin:5px 0;text-align:start}
+#toast{position:fixed;bottom:70px;left:50%;transform:translateX(-50%);background:#000c;color:#fff;padding:6px 14px;border-radius:16px}
+</style></head>
+<body>
+<div id="top"><button id="menu">☰ منو</button><span id="mode">هنوز دیتاستی باز نشده</span></div>
+<div id="hdr"><div id="ty"></div><div id="info"></div></div>
+<div id="tools"></div>
+<div id="vp"><div id="stage"><canvas id="cv" width="1" height="1"></canvas><div id="sel" hidden></div></div></div>
+<div id="sp"></div>
+<textarea id="lb" dir="auto" enterkeyhint="next" placeholder="لیبل"></textarea>
+<div id="nav"><button id="pv">▶ قبلی</button><b id="pos" style="min-width:60px;text-align:center"></b><button id="nx">◀ بعدی</button><input id="go" inputmode="numeric" enterkeyhint="go" placeholder="شماره داده"><span style="flex:1"></span><button id="sv">💾</button></div>
+<dialog id="dlg"></dialog><div id="toast" hidden></div>
+<input id="fz" type="file" hidden><input id="fx" type="file" hidden>
+<script>
+const $=s=>document.querySelector(s),IMG=/\.(png|jpe?g|webp|bmp|gif)$/i;
+const nd=s=>String(s).replace(/[۰-۹٠-٩]/g,c=>{const i='۰۱۲۳۴۵۶۷۸۹'.indexOf(c);return i>=0?i:'٠١٢٣٤٥٦٧٨٩'.indexOf(c)});
+const toInt=v=>{if(v==null||v==='')return null;if(typeof v==='number')return Number.isInteger(v)?v:null;const n=parseFloat(nd(v).trim());return isNaN(n)?null:Math.trunc(n)};
+const dec=u=>{try{return new TextDecoder('utf-8',{fatal:true}).decode(u)}catch{}return new TextDecoder(u[0]==255&&u[1]==254?'utf-16le':'windows-1256').decode(u).replace(/^\uFEFF/,'')};
+function parseCSV(t){const r=[];let row=[],c='',q=0;t=t.replace(/^\uFEFF/,'');for(let i=0;i<t.length;i++){const h=t[i];if(q){if(h=='"'){if(t[i+1]=='"'){c+='"';i++}else q=0}else c+=h}else if(h=='"')q=1;else if(h==','){row.push(c);c=''}else if(h=='\n'||h=='\r'){if(h=='\r'&&t[i+1]=='\n')i++;row.push(c);r.push(row);row=[];c=''}else c+=h}if(c||row.length){row.push(c);r.push(row)}return r}
+const visSheets=wb=>{const v=wb.SheetNames.filter((n,i)=>!(wb.Workbook&&wb.Workbook.Sheets&&wb.Workbook.Sheets[i]&&wb.Workbook.Sheets[i].Hidden));return v.length?v:wb.SheetNames};
+const sheetRows=(wb,n)=>XLSX.utils.sheet_to_json(wb.Sheets[n],{header:1,defval:null});
+function readSpec(rows){rows=rows.filter(r=>r&&r.some(c=>c!=null&&c!==''));if(!rows.length)throw'این شیت/فایل خالی است.';
+const cols={page:null,data:null,type:null};rows[0].forEach((h,i)=>{const t=String(h??'').trim().toLowerCase();if(!t)return;
+if(cols.page==null&&(t.includes('صفحه')||t.includes('page')))cols.page=i;else if(cols.data==null&&(t.includes('داده')||t.includes('data')||t.includes('index')))cols.data=i;else if(cols.type==null&&(t.includes('نوع')||t.includes('type')))cols.type=i});
+let body;if(Object.values(cols).some(v=>v!=null))body=rows.slice(1);else{Object.assign(cols,{page:0,data:1,type:2});body=rows}
+const g=(r,k)=>cols[k]!=null?r[cols[k]]:null,spec=[];
+for(const r of body){const pg=toInt(g(r,'page')),dt=toInt(g(r,'data'));if(pg==null&&dt==null)continue;const ty=g(r,'type');spec.push([pg,dt,ty==null?'':String(ty).trim()])}
+if(!spec.length)throw'در این شیت هیچ ردیف معتبری (شماره صفحه یا شماره داده) پیدا نشد.\nشیت دیگری را انتخاب کنید.';return spec}
+function buildView(items,spec){const bi=new Map(),bp=new Map();for(const it of items){if(!bi.has(it.index))bi.set(it.index,it);if(it.page!=null){if(!bp.has(it.page))bp.set(it.page,[]);bp.get(it.page).push(it)}}
+const out=new Map(),ex=new Map(),w=[];
+const add=(it,ty,e)=>{if(out.has(it.fname)){if(e&&!ex.get(it.fname)){out.set(it.fname,{...it,type:ty});ex.set(it.fname,true)}return}out.set(it.fname,{...it,type:ty});ex.set(it.fname,e)};
+for(const[pg,dt,ty]of spec){if(dt!=null){const it=bi.get(dt);if(!it){w.push(`داده‌ی ${dt} در دیتاست نیست`);continue}
+if(pg!=null&&it.page!=null&&pg!=it.page)w.push(`داده‌ی ${dt}: صفحه‌ی اکسل (${pg}) با صفحه‌ی دیتاست (${it.page}) فرق دارد ← بر اساس شماره‌ی داده نمایش داده شد`);add(it,ty,true)}
+else{const l=bp.get(pg);if(!l){w.push(`صفحه‌ی ${pg} در دیتاست داده‌ای ندارد`);continue}l.slice().sort((a,b)=>a.index-b.index).forEach(it=>add(it,ty,false))}}
+return[[...out.values()],w]}
+
+// ---------- UI helpers
+let tt;const toast=t=>{const e=$('#toast');e.textContent=t;e.hidden=false;clearTimeout(tt);tt=setTimeout(()=>e.hidden=true,1800)};
+function choose(title,opts){return new Promise(res=>{const d=$('#dlg');d.innerHTML='';const h=document.createElement('h3');h.textContent=title;d.append(h);
+opts.forEach((o,i)=>{const b=document.createElement('button');b.textContent=o;b.onclick=()=>{d.close();res(i)};d.append(b)});d.oncancel=()=>res(null);d.showModal()})}
+const say=t=>choose(t,['باشه']);
+
+// ---------- state
+let D=null,S=null,view=[],cur=-1,V={s:1,x:0,y:0},fit=true,tool='pen',size=4,color='#000000',undo=[],redo=[],dirty=false,act=null,fs=28;
+const pts=new Map(),cv=$('#cv'),cx=cv.getContext('2d',{willReadFrequently:true}),vp=$('#vp'),selEl=$('#sel'),lb=$('#lb');
+
+// ---------- dataset
+const fp=()=>window.Capacitor&&Capacitor.Plugins&&Capacitor.Plugins.Folder;
+const b64=u=>{let s='';for(let i=0;i<u.length;i+=32768)s+=String.fromCharCode.apply(null,u.subarray(i,i+32768));return btoa(s)};
+const folderIO=uri=>({folder:1,read:async p=>{const r=await fp().read({uri,path:p});return r.data?Uint8Array.from(atob(r.data),c=>c.charCodeAt(0)):null},
+write:(p,u)=>fp().write({uri,path:p,data:b64(u)}),list:async p=>(await fp().list({uri,path:p})).names});
+const zipIO=(z,root)=>({z,read:async p=>{const e=z.file(root+p);return e?e.async('uint8array'):null},write:async(p,u)=>{z.file(root+p,u)},
+list:async p=>{const b=root+p+'/';return Object.keys(z.files).filter(n=>!z.files[n].dir&&n.startsWith(b)&&!n.slice(b.length).includes('/')).map(n=>n.slice(b.length))}});
+async function openFolder(){if(!fp())return say('انتخاب پوشه فقط در برنامه‌ی اندروید کار می‌کند.\nدر مرورگر از zip استفاده کنید.');await commit();
+try{const r=await fp().pick();await openDataset(folderIO(r.uri),'dataset')}catch(e){if(!/cancel/i.test(e.message||''))say('خطا: '+(e.message||e))}}
+async function loadZip(f){try{await commit();toast('در حال خواندن zip…');const z=await JSZip.loadAsync(f);
+const RX=/^((?:.*\/)?)images\/([^\/]+)$/,names=Object.keys(z.files).filter(n=>!z.files[n].dir&&!n.startsWith('__MACOSX')&&!/(^|\/)\._/.test(n));
+const mm=names.map(n=>n.match(RX)).filter(m=>m&&IMG.test(m[2]));
+if(!mm.length)return say('پوشه‌ی images در zip پیدا نشد.\nپوشه‌ی خروجی دستور extract را zip کنید.');
+await openDataset(zipIO(z,mm[0][1]),f.name.replace(/\.zip$/i,''))}catch(e){say('خطا: '+(e.message||e))}}
+async function openDataset(io,name){try{const files=new Set((await io.list('images')).filter(n=>IMG.test(n)));
+if(!files.size)return say('پوشه‌ی images با تصویر پیدا نشد.\nپوشه‌ی خروجی دستور extract را انتخاب کنید.');const get=p=>io.read(p);
+let labels={};const lj=await get('labels.json');
+if(lj)labels=JSON.parse(dec(lj));else{const lx=await get('labels.xlsx');if(lx){const wb=XLSX.read(lx,{type:'array'});sheetRows(wb,wb.SheetNames[0]).forEach((r,i)=>{if(!r||r[0]==null)return;if(i==0&&String(r[0]).trim().toLowerCase()=='image')return;labels[String(r[0])]=r[1]==null?'':String(r[1])})}}
+const idxPage={},byImg={},mp=await get('mapping.csv');
+if(mp){const rows=parseCSV(dec(mp)),h=rows[0].map(s=>s.trim()),ci=k=>h.indexOf(k);rows.slice(1).forEach(r=>{const i=toInt(r[ci('data_index')]),p=toInt(r[ci('page')]);if(i==null)return;if(p!=null)idxPage[i]=p;const im=r[ci('image')];if(im)byImg[im]=[i,p]})}
+const lay=await get('layout.json');if(lay){try{JSON.parse(dec(lay)).records.forEach(r=>{if(!(+r.index in idxPage))idxPage[+r.index]=+r.page+1})}catch{}}
+const nm=[...Object.keys(labels).filter(n=>files.has(n)),...[...files].filter(n=>!(n in labels)).sort()];let fb=0;
+const items=nm.map(n=>{let idx,pg=null;const t=byImg[n];if(t){idx=t[0];pg=t[1]}else{const m=n.replace(/\.[^.]+$/,'').match(/(\d+)$/);idx=m?+m[1]:-(++fb)}
+pg=pg??idxPage[idx]??null;if(!(n in labels))labels[n]='';return{fname:n,index:idx,page:pg,type:''}});
+items.sort((a,b)=>a.index-b.index||(a.fname<b.fname?-1:1));
+D={io,labels,items,ld:false,unexp:false,name};S=null;await refresh(null)}catch(e){say('خطا: '+(e.message||e))}}
+async function loadSpec(f){if(!D)return say('اول دیتاست را باز کنید.');await commit();
+try{const u=new Uint8Array(await f.arrayBuffer());let spec,wb=null,sh=null;
+if(/\.csv$/i.test(f.name))spec=readSpec(parseCSV(dec(u)));
+else{wb=XLSX.read(u,{type:'array'});const nm=visSheets(wb);if(nm.length>1){const i=await choose(`این فایل ${nm.length} شیت دارد. کدام شیت استفاده شود؟`,nm);if(i==null)return;sh=nm[i]}else sh=nm[0];spec=readSpec(sheetRows(wb,sh))}
+S={name:f.name,wb,sh,spec};await refresh(view[cur]?.fname)}catch(e){say('خطا در خواندن اکسل:\n'+(e.message||e))}}
+async function changeSheet(){if(!S||!S.wb)return say('اول یک اکسل چندشیتی باز کنید.');const nm=visSheets(S.wb);if(nm.length<2)return say('این فایل فقط یک شیت دارد.');
+const i=await choose('کدام شیت؟',nm);if(i==null)return;await commit();try{S.spec=readSpec(sheetRows(S.wb,nm[i]));S.sh=nm[i];await refresh(view[cur]?.fname)}catch(e){say(e.message||e)}}
+async function closeSpec(){if(!S)return;await commit();const k=view[cur]?.fname;S=null;await refresh(k)}
+async function refresh(keep){if(!D)return;let w=[];
+if(S){[view,w]=buildView(D.items,S.spec)}else view=D.items.slice();
+$('#mode').textContent=S?`اکسل «${S.name}»${S.sh?' / '+S.sh:''} — ${view.length} داده`:`همه‌ی داده‌ها (${view.length})`;cur=-1;
+if(!view.length){cv.width=cv.height=1;lb.value='';$('#ty').textContent=$('#info').textContent=$('#pos').textContent='';await say('طبق این اکسل هیچ داده‌ای برای نمایش پیدا نشد.')}
+else{const k=view.findIndex(v=>v.fname==keep);await show(k<0?0:k)}
+if(w.length)say(w.slice(0,15).join('\n')+(w.length>15?`\n... و ${w.length-15} مورد دیگر`:''))}
+
+// ---------- image
+const imgBlob=async(n,orig)=>new Blob([(orig&&await D.io.read('images_original/'+n))||await D.io.read('images/'+n)]);
+function drawBm(bm){cv.width=bm.width;cv.height=bm.height;cx.fillStyle='#fff';cx.fillRect(0,0,cv.width,cv.height);cx.drawImage(bm,0,0)}
+async function show(i){i=Math.max(0,Math.min(view.length-1,i));const it=view[i];
+try{drawBm(await createImageBitmap(await imgBlob(it.fname)))}catch{return say('تصویر باز نشد: '+it.fname)}
+cur=i;undo=[];redo=[];dirty=false;act=null;selEl.hidden=true;
+$('#ty').textContent=S?(it.type||'(بدون نوع)'):'';
+$('#info').textContent=`صفحه: ${it.page??'؟'}  |  شماره داده: ${it.index}  |  ${it.fname}`;
+$('#pos').textContent=`${i+1} / ${view.length}`;lb.value=D.labels[it.fname]||'';fitView()}
+async function commit(){if(!D||cur<0)return true;const it=view[cur],nl=lb.value.replace(/[\r\n]+/g,' ');
+if(nl!==(D.labels[it.fname]||'')){D.labels[it.fname]=nl;D.ld=true;D.unexp=true}
+try{if(dirty){const p='images/'+it.fname,bp='images_original/'+it.fname;if(!await D.io.read(bp))await D.io.write(bp,await D.io.read(p));
+const e=it.fname.split('.').pop().toLowerCase(),b=await new Promise(r=>cv.toBlob(r,/jpe?g/.test(e)?'image/jpeg':e=='webp'?'image/webp':'image/png',.95));
+await D.io.write(p,new Uint8Array(await b.arrayBuffer()));dirty=false;D.unexp=true}
+if(D.ld){await D.io.write('labels.json',new TextEncoder().encode(labelsJson()));D.ld=false}}catch(e){say('خطا در ذخیره:\n'+(e.message||e));return false}return true}
+const labelsJson=()=>JSON.stringify(Object.fromEntries(Object.entries(D.labels).sort(([a],[b])=>a<b?-1:a>b?1:0)),null,1);
+
+// ---------- export
+async function saveBlob(b,name){const P=window.Capacitor&&Capacitor.Plugins;
+if(P&&P.Filesystem&&P.Share){try{const b64=await new Promise((r,j)=>{const f=new FileReader();f.onload=()=>r(f.result.split(',')[1]);f.onerror=j;f.readAsDataURL(b)});
+const w=await P.Filesystem.writeFile({path:name,data:b64,directory:'CACHE'});await P.Share.share({title:name,url:w.uri})}catch(e){if(!/cancel/i.test(e.message||''))say('خطا: '+(e.message||e))}return}
+const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=name;document.body.append(a);a.click();a.remove()}
+async function exportZip(){if(!D)return;if(!D.io.z)return say('در حالت پوشه، همه‌ی تغییرات خودکار روی خود پوشه ذخیره می‌شود؛ خروجی zip لازم نیست.');await commit();toast('در حال ساخت zip…');await saveBlob(await D.io.z.generateAsync({type:'blob',compression:'STORE'}),D.name+'-edited.zip');D.unexp=false}
+async function exportLabels(){if(!D)return;await commit();await saveBlob(new Blob([labelsJson()],{type:'application/json'}),'labels.json')}
+
+// ---------- viewport / zoom
+const applyV=()=>{$('#stage').style.transform=`translate(${V.x}px,${V.y}px) scale(${V.s})`;cv.style.imageRendering=V.s>=2?'pixelated':'auto';$('#zl').textContent=Math.round(V.s*100)+'٪'};
+function fitView(){const r=vp.getBoundingClientRect();fit=true;const s=Math.min(r.width/cv.width,r.height/cv.height,8)*.98;V={s,x:(r.width-cv.width*s)/2,y:(r.height-cv.height*s)/2};applyV()}
+function zoomAt(f,px,py){const n=Math.max(.03,Math.min(32,V.s*f));f=n/V.s;V.x=px-(px-V.x)*f;V.y=py-(py-V.y)*f;V.s=n;fit=false;applyV()}
+const zoomC=f=>{const r=vp.getBoundingClientRect();zoomAt(f,r.width/2,r.height/2)};
+onresize=()=>fit&&fitView();
+vp.addEventListener('wheel',e=>{e.preventDefault();const r=vp.getBoundingClientRect();zoomAt(Math.pow(1.18,-e.deltaY/100),e.clientX-r.left,e.clientY-r.top)},{passive:false});
+
+// ---------- editing
+const snap=()=>cx.getImageData(0,0,cv.width,cv.height);
+const pushUndo=()=>{undo.push(snap());if(undo.length>25)undo.shift();redo=[];dirty=true};
+const put=d=>{const ch=d.width!=cv.width||d.height!=cv.height;cv.width=d.width;cv.height=d.height;cx.putImageData(d,0,0);dirty=true;if(ch)fitView()};
+const doUndo=()=>{if(undo.length){redo.push(snap());put(undo.pop())}},doRedo=()=>{if(redo.length){undo.push(snap());put(redo.pop())}};
+async function revert(){if(cur<0)return;if(await choose('تصویر به نسخه‌ی اصلی (قبل از ویرایش) برگردد؟',['بله','خیر'])!==0)return;
+try{const bm=await createImageBitmap(await imgBlob(view[cur].fname,true));pushUndo();drawBm(bm);fitView()}catch(e){say(e.message||e)}}
+const P=e=>{const r=vp.getBoundingClientRect();return{x:(e.clientX-r.left-V.x)/V.s,y:(e.clientY-r.top-V.y)/V.s}};
+function stroke(a,b){cx.lineCap=cx.lineJoin='round';cx.lineWidth=size;cx.strokeStyle=cx.fillStyle=act.e?'#fff':color;cx.beginPath();
+if(a.x==b.x&&a.y==b.y){cx.arc(a.x,a.y,size/2,0,7);cx.fill()}else{cx.moveTo(a.x,a.y);cx.lineTo(b.x,b.y);cx.stroke()}}
+function showSel(a,b){Object.assign(selEl.style,{left:Math.min(a.x,b.x)+'px',top:Math.min(a.y,b.y)+'px',width:Math.abs(a.x-b.x)+'px',height:Math.abs(a.y-b.y)+'px'});selEl.hidden=false}
+function endSel(){selEl.hidden=true;if(!act.b)return;const x=Math.max(0,Math.min(act.a.x,act.b.x))|0,y=Math.max(0,Math.min(act.a.y,act.b.y))|0,
+w=Math.min(cv.width,Math.max(act.a.x,act.b.x)|0)-x,h=Math.min(cv.height,Math.max(act.a.y,act.b.y)|0)-y;if(w<2||h<2)return;pushUndo();
+if(tool=='rectw'){cx.fillStyle='#fff';cx.fillRect(x,y,w,h)}else{const d=cx.getImageData(x,y,w,h);cv.width=w;cv.height=h;cx.putImageData(d,0,0);fitView()}}
+function cancelAct(){if(act&&act.k=='draw'){put(undo.pop());dirty=act.pd}selEl.hidden=true;act=null}
+vp.onpointerdown=e=>{vp.setPointerCapture(e.pointerId);pts.set(e.pointerId,{x:e.clientX,y:e.clientY});if(!D||cur<0)return;
+if(pts.size==2){cancelAct();return}if(pts.size>2)return;const p=P(e);
+if(tool=='pan'||(e.pointerType=='mouse'&&e.button!=0)){act={k:'pan'};return}
+if(tool=='pen'||tool=='eraser'){act={k:'draw',e:tool=='eraser',l:p,pd:dirty};pushUndo();stroke(p,p)}
+else if(tool=='pipette'){if(p.x>=0&&p.y>=0&&p.x<cv.width&&p.y<cv.height){const d=cx.getImageData(p.x|0,p.y|0,1,1).data;color='#'+[...d].slice(0,3).map(v=>v.toString(16).padStart(2,'0')).join('');$('#col').value=color}}
+else{act={k:'sel',a:p};showSel(p,p)}};
+vp.onpointermove=e=>{const o=pts.get(e.pointerId);if(!o)return;const n={x:e.clientX,y:e.clientY};
+if(pts.size==2){const a=[...pts.values()],pd=Math.hypot(a[0].x-a[1].x,a[0].y-a[1].y),pc={x:(a[0].x+a[1].x)/2,y:(a[0].y+a[1].y)/2};pts.set(e.pointerId,n);
+const c=[...pts.values()],d2=Math.hypot(c[0].x-c[1].x,c[0].y-c[1].y),c2={x:(c[0].x+c[1].x)/2,y:(c[0].y+c[1].y)/2},r=vp.getBoundingClientRect();
+V.x+=c2.x-pc.x;V.y+=c2.y-pc.y;zoomAt(pd?d2/pd:1,c2.x-r.left,c2.y-r.top);return}
+pts.set(e.pointerId,n);if(!act)return;const p=P(e);
+if(act.k=='pan'){V.x+=n.x-o.x;V.y+=n.y-o.y;fit=false;applyV()}else if(act.k=='draw'){stroke(act.l,p);act.l=p}else{act.b=p;showSel(act.a,p)}};
+vp.onpointerup=vp.onpointercancel=e=>{pts.delete(e.pointerId);if(act&&act.k=='sel')endSel();act=null};
+
+// ---------- navigation
+async function step(d){if(!await commit())return;const n=cur+d;if(cur>=0&&n>=0&&n<view.length)await show(n);else if(cur>=0)toast('ذخیره شد')}
+$('#pv').onclick=()=>step(-1);$('#nx').onclick=()=>step(1);$('#sv').onclick=async()=>{await commit();toast('ذخیره شد')};
+lb.addEventListener('beforeinput',e=>{if(e.inputType=='insertLineBreak'||e.inputType=='insertParagraph'){e.preventDefault();step(1)}});
+$('#go').onchange=async e=>{const n=parseInt(nd(e.target.value));e.target.value='';if(isNaN(n))return;const i=view.findIndex(v=>v.index==n);if(i<0)return say(`داده‌ی شماره‌ی ${n} در این نمایش نیست.`);await commit();show(i)};
+const MENU=[['📁 باز کردن پوشه‌ی دیتاست (ذخیره‌ی مستقیم)',openFolder],['📂 باز کردن دیتاست (zip)',()=>$('#fz').click()],['📊 باز کردن اکسل / CSV',()=>$('#fx').click()],['🔁 تغییر شیت',changeSheet],['✖ بستن اکسل (نمایش همه)',closeSpec],['💾 خروجی کامل دیتاست (zip)',exportZip],['📝 فقط labels.json',exportLabels]];
+$('#menu').onclick=async()=>{const i=await choose('منو',MENU.map(m=>m[0]));if(i!=null)MENU[i][1]()};
+$('#fz').onchange=e=>{const f=e.target.files[0];e.target.value='';if(f)loadZip(f)};
+$('#fx').onchange=e=>{const f=e.target.files[0];e.target.value='';if(f)loadSpec(f)};
+onbeforeunload=e=>{if(D&&D.unexp&&D.io.z){e.preventDefault();e.returnValue=''}};
+
+// ---------- toolbar + splitter
+const tb=$('#tools'),mk=(t,f)=>{const b=document.createElement('button');b.textContent=t;b.onclick=f;tb.append(b);return b};
+[['pen','✏️ قلم'],['eraser','🧽 پاک‌کن'],['rectw','⬜ سفید'],['crop','✂️ برش'],['pipette','💧 رنگ'],['pan','✋ دست']].forEach(([k,t])=>{
+const b=mk(t,()=>{tool=k;tb.querySelectorAll('[data-k]').forEach(x=>x.classList.toggle('on',x===b))});b.dataset.k=k;b.classList.toggle('on',k=='pen')});
+const sz=document.createElement('input');sz.type='range';sz.min=1;sz.max=60;sz.value=size;sz.style.width='90px';sz.oninput=()=>size=+sz.value;tb.append(sz);
+const col=document.createElement('input');col.type='color';col.id='col';col.value=color;col.oninput=()=>color=col.value;tb.append(col);
+mk('↶',doUndo);mk('↷',doRedo);mk('⟲ اصل',revert);mk('−',()=>zoomC(1/1.25));mk('+',()=>zoomC(1.25));mk('⤢',fitView);
+const zl=document.createElement('span');zl.id='zl';zl.style.minWidth='44px';tb.append(zl);
+const setFs=d=>{fs=Math.max(10,Math.min(120,fs+d));lb.style.fontSize=fs+'px'};mk('A−',()=>setFs(-4));mk('A+',()=>setFs(4));
+const sp=$('#sp');sp.onpointerdown=e=>{sp.setPointerCapture(e.pointerId);sp.dr=1};
+sp.onpointermove=e=>{if(!sp.dr)return;vp.style.flex='0 0 '+Math.max(80,e.clientY-vp.getBoundingClientRect().top)+'px';if(fit)fitView()};
+sp.onpointerup=()=>sp.dr=0;
+applyV();setTimeout(()=>$('#menu').click(),300);
+</script></body></html>
