@@ -33,7 +33,7 @@ dialog button{display:block;width:100%;margin:5px 0;text-align:start}
 #toast{position:fixed;bottom:70px;left:50%;transform:translateX(-50%);background:#000c;color:#fff;padding:6px 14px;border-radius:16px}
 </style></head>
 <body>
-<div id="top"><button id="menu">☰ منو</button><span id="mode">هنوز دیتاستی باز نشده</span></div>
+<div id="top"><button id="menu">☰ منو</button><button id="md" hidden></button><span id="mode">هنوز دیتاستی باز نشده</span></div>
 <div id="hdr"><div id="ty"></div><div id="info"></div></div>
 <div id="tools"></div>
 <div id="vp"><div id="stage"><canvas id="cv" width="1" height="1"></canvas><div id="sel" hidden></div></div></div>
@@ -67,8 +67,9 @@ return[[...out.values()],w]}
 
 // ---------- UI helpers
 let tt;const toast=t=>{const e=$('#toast');e.textContent=t;e.hidden=false;clearTimeout(tt);tt=setTimeout(()=>e.hidden=true,1800)};
-function choose(title,opts){return new Promise(res=>{const d=$('#dlg');d.innerHTML='';const h=document.createElement('h3');h.textContent=title;d.append(h);
-opts.forEach((o,i)=>{const b=document.createElement('button');b.textContent=o;b.onclick=()=>{d.close();res(i)};d.append(b)});d.oncancel=()=>res(null);d.showModal()})}
+function choose(title,opts,close){return new Promise(res=>{const d=$('#dlg');d.innerHTML='';const h=document.createElement('h3');h.textContent=title;d.append(h);
+opts.forEach((o,i)=>{const b=document.createElement('button');b.textContent=o;b.onclick=()=>{d.close();res(i)};d.append(b)});if(close){const b=document.createElement('button');b.textContent='✖ بستن';b.onclick=()=>{d.close();res(null)};d.append(b)}
+d.oncancel=()=>res(null);d.onclick=e=>{if(e.target!==d)return;const r=d.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom){d.close();res(null)}};d.showModal()})}
 const say=t=>choose(t,['باشه']);
 
 // ---------- state
@@ -104,17 +105,18 @@ D={io,labels,items,ld:false,unexp:false,name};S=null;await refresh(null)}catch(e
 async function loadSpec(f){if(!D)return say('اول دیتاست را باز کنید.');await commit();
 try{const u=new Uint8Array(await f.arrayBuffer());let spec,wb=null,sh=null;
 if(/\.csv$/i.test(f.name))spec=readSpec(parseCSV(dec(u)));
-else{wb=XLSX.read(u,{type:'array'});const nm=visSheets(wb);if(nm.length>1){const i=await choose(`این فایل ${nm.length} شیت دارد. کدام شیت استفاده شود؟`,nm);if(i==null)return;sh=nm[i]}else sh=nm[0];spec=readSpec(sheetRows(wb,sh))}
+else{wb=XLSX.read(u,{type:'array'});const nm=visSheets(wb);if(nm.length>1){const i=await choose(`این فایل ${nm.length} شیت دارد. کدام شیت استفاده شود؟`,nm,true);if(i==null)return;sh=nm[i]}else sh=nm[0];spec=readSpec(sheetRows(wb,sh))}
 S={name:f.name,wb,sh,spec};await refresh(view[cur]?.fname)}catch(e){say('خطا در خواندن اکسل:\n'+(e.message||e))}}
 async function changeSheet(){if(!S||!S.wb)return say('اول یک اکسل چندشیتی باز کنید.');const nm=visSheets(S.wb);if(nm.length<2)return say('این فایل فقط یک شیت دارد.');
-const i=await choose('کدام شیت؟',nm);if(i==null)return;await commit();try{S.spec=readSpec(sheetRows(S.wb,nm[i]));S.sh=nm[i];await refresh(view[cur]?.fname)}catch(e){say(e.message||e)}}
+const i=await choose('کدام شیت؟',nm,true);if(i==null)return;await commit();try{S.spec=readSpec(sheetRows(S.wb,nm[i]));S.sh=nm[i];await refresh(view[cur]?.fname)}catch(e){say(e.message||e)}}
 async function closeSpec(){if(!S)return;await commit();const k=view[cur]?.fname;S=null;await refresh(k)}
-async function refresh(keep){if(!D)return;let w=[];
-if(S){[view,w]=buildView(D.items,S.spec)}else view=D.items.slice();
-$('#mode').textContent=S?`اکسل «${S.name}»${S.sh?' / '+S.sh:''} — ${view.length} داده`:`همه‌ی داده‌ها (${view.length})`;cur=-1;
-if(!view.length){cv.width=cv.height=1;lb.value='';$('#ty').textContent=$('#info').textContent=$('#pos').textContent='';await say('طبق این اکسل هیچ داده‌ای برای نمایش پیدا نشد.')}
+async function refresh(keep,quiet){if(!D)return;let w=[];
+if(S){let all;[all,w]=buildView(D.items,S.spec);if(S.out){const ids=new Set(all.map(v=>v.fname));view=D.items.filter(v=>!ids.has(v.fname));w=[]}else view=all}else view=D.items.slice();
+$('#md').hidden=!S;$('#md').textContent=S&&S.out?'🚫 غیر اکسل':'📊 شامل اکسل';
+$('#mode').textContent=S?`${S.out?'غیر از اکسل':'اکسل'} «${S.name}»${S.sh?' / '+S.sh:''} — ${view.length} داده`:`همه‌ی داده‌ها (${view.length})`;cur=-1;
+if(!view.length){cv.width=cv.height=1;lb.value='';$('#ty').textContent=$('#info').textContent=$('#pos').textContent='';await say(S&&S.out?'همه‌ی داده‌ها شامل اکسل هستند؛ مورد دیگری نیست.':'طبق این اکسل هیچ داده‌ای برای نمایش پیدا نشد.')}
 else{const k=view.findIndex(v=>v.fname==keep);await show(k<0?0:k)}
-if(w.length)say(w.slice(0,15).join('\n')+(w.length>15?`\n... و ${w.length-15} مورد دیگر`:''))}
+if(w.length&&!quiet)say(w.slice(0,15).join('\n')+(w.length>15?`\n... و ${w.length-15} مورد دیگر`:''))}
 
 // ---------- image
 const imgBlob=async(n,orig)=>{if(!orig&&D.pre&&D.pre.n==n){const b=await D.pre.p;D.pre=null;if(b)return new Blob([b])}return new Blob([(orig&&await D.io.read('images_original/'+n))||await D.io.read('images/'+n)])};
@@ -122,7 +124,7 @@ function drawBm(bm){cv.width=bm.width;cv.height=bm.height;cx.fillStyle='#fff';cx
 async function show(i){i=Math.max(0,Math.min(view.length-1,i));const it=view[i];
 try{drawBm(await createImageBitmap(await imgBlob(it.fname)))}catch{return say('تصویر باز نشد: '+it.fname)}
 cur=i;undo=[];redo=[];dirty=false;act=null;selEl.hidden=true;
-$('#ty').textContent=S?(it.type||'(بدون نوع)'):'';
+$('#ty').textContent=S?(S.out?'غیر از اکسل':(it.type||'(بدون نوع)')):'';
 $('#info').textContent=`صفحه: ${it.page??'؟'}  |  شماره داده: ${it.index}  |  ${it.fname}`;
 $('#pos').textContent=`${i+1} / ${view.length}`;lb.value=D.labels[it.fname]||'';fitView();const nx=view[i+1];if(nx&&D.io.folder)D.pre={n:nx.fname,p:D.io.read('images/'+nx.fname).catch(()=>null)}}
 async function commit(){if(!D||cur<0)return true;const it=view[cur],nl=lb.value.replace(/[\r\n]+/g,' ');
@@ -184,7 +186,8 @@ $('#pv').onclick=()=>step(-1);$('#nx').onclick=()=>step(1);$('#sv').onclick=asyn
 lb.addEventListener('beforeinput',e=>{if(e.inputType=='insertLineBreak'||e.inputType=='insertParagraph'){e.preventDefault();step(1)}});
 $('#go').onchange=async e=>{const n=parseInt(nd(e.target.value));e.target.value='';if(isNaN(n))return;const i=view.findIndex(v=>v.index==n);if(i<0)return say(`داده‌ی شماره‌ی ${n} در این نمایش نیست.`);await commit();show(i)};
 const MENU=[['📁 باز کردن پوشه‌ی دیتاست (ذخیره‌ی مستقیم)',openFolder],['📂 باز کردن دیتاست (zip)',()=>$('#fz').click()],['📊 باز کردن اکسل / CSV',()=>$('#fx').click()],['🔁 تغییر شیت',changeSheet],['✖ بستن اکسل (نمایش همه)',closeSpec],['💾 خروجی کامل دیتاست (zip)',exportZip],['📝 فقط labels.json',exportLabels]];
-$('#menu').onclick=async()=>{const i=await choose('منو',MENU.map(m=>m[0]));if(i!=null)MENU[i][1]()};
+$('#menu').onclick=async()=>{const i=await choose('منو',MENU.map(m=>m[0]),true);if(i!=null)MENU[i][1]()};
+$('#md').onclick=async()=>{if(!S)return;await commit();const k=view[cur]?.fname;S.out=!S.out;await refresh(k,true)};
 $('#fz').onchange=e=>{const f=e.target.files[0];e.target.value='';if(f)loadZip(f)};
 $('#fx').onchange=e=>{const f=e.target.files[0];e.target.value='';if(f)loadSpec(f)};
 onbeforeunload=e=>{if(D&&D.unexp&&D.io.z){e.preventDefault();e.returnValue=''}};
